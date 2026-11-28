@@ -14,14 +14,29 @@ DisplayDriver.exe  (net48 x64, launched by SimHub)
   WebRtcLink (SIPSorcery)   H.264 RTP (FU-A), DTLS-SRTP, "control" SCTP data channel
   ▼  LAN, host ICE candidates only
 piscreen_receiver.py (Pi)
-  webrtcbin → queue → rtph264depay → h264parse → v4l2h264dec → videoconvert → kmssink
-                                                               (fbdevsink / autovideosink / fakesink)
+  webrtcbin → rtph264depay → h264parse → v4l2h264dec → queue → videoconvert → kmssink
+                                                       (1 frame, leaky)   (fbdevsink / autovideosink / fakesink)
 ```
 
 Frames are irregular. SimHub writes only when the dashboard changes, plus a keep-alive about once a
 second. The driver encodes each new frame, capped at `max_fps`, and advances the RTP clock by the
 real time between frames. The Pi's sinks run with `sync=false`, so each frame shows as soon as it's
 decoded.
+
+Nothing drops packets in front of the depayloader. A single missing RTP packet breaks the whole
+frame, and a keyframe arrives as a burst of dozens of packets. An earlier leaky 3-buffer queue in
+that spot cut keyframes short whenever the decode side paused, and the picture froze. Now the
+jitter buffer holds packets while the decoder is busy. The only frame dropping happens after the
+decoder: a leaky one-frame queue keeps a slow display from holding up decoding.
+
+**kmssink.** `skip-vsync=true`: vc4 is an atomic driver whose plane update already waits for
+vblank, so kmssink's own extra wait would make every frame wait twice. kmssink also keeps the
+picture's shape based on the panel's physical size (mm). If a panel reports a size that doesn't
+match its pixel ratio, kmssink would letterbox the picture. The receiver opens kmssink first, reads
+the connector's mm size with `DRM_IOCTL_MODE_GETCONNECTOR` and works out the pixel aspect ratio the
+way kmssink does. If that ratio isn't 1/1, a `capssetter` tags the video with it, so the picture
+maps 1:1 onto the panel. (`can-scale=false` won't work: it makes kmssink require the panel's pixel
+aspect ratio in the caps, and nothing in the pipeline can produce it.)
 
 ## SimHub side: MMF V3 screen driver contract
 
@@ -73,7 +88,7 @@ sample driver it ships in `SharedDrivers\VirtualExternalDisplayDriverSampleCShar
 | `GET /stats` | session flag, decoded frame count, SimHub state, brightness |
 | `POST /touch` `{"points":[{"x","y"}]}` | debug: inject a touch as if from the panel |
 | `POST /pli` | debug: request a keyframe the way the depayloader does on packet loss |
-| `GET /snapshot` | debug: next decoded frame as PNG (copies one frame on request; never holds decoder buffers) |
+| `GET /snapshot` | debug: next decoded frame as PNG (copies one frame on request; never holds decoder buffers). 409 with the reason (no session, SimHub idle, waiting for a keyframe, frozen) if no frame decodes within 3 s |
 
 The driver is always the offerer. It adds `a=rtcp-fb:96 nack pli` and `ccm fir` to SIPSorcery's
 offer, which only advertises `transport-cc`. Plain `nack` is left out because SIPSorcery doesn't
@@ -90,10 +105,18 @@ retransmit.
 
 **Keyframes.** The first IDR usually arrives before the decode chain is linked to webrtcbin's new
 pad, so it gets dropped. Separately, webrtcbin didn't turn `rtph264depay`'s force-key-unit requests
-into an RTCP PLI in testing (GStreamer 1.28). So the receiver relays every force-key-unit event it
-sees on the depayloader's sink pad as a `keyframe` message. It also re-requests a keyframe every
-300 ms until the first frame decodes. The driver also sends an IDR every `keyframe_interval_s`
-(default 5 s) and whenever SimHub starts rendering.
+into an RTCP PLI in testing (GStreamer 1.28). After a loss, `rtph264depay` asks for a keyframe
+only once, then drops every frame until a keyframe arrives. If that keyframe also loses a packet,
+the picture stays frozen until the next periodic IDR. So the receiver handles recovery itself.
+Every force-key-unit event on the depayloader's sink pad (and the start of the stream) starts a
+wait. During the wait, the receiver sends a `keyframe` message right away and again every 0.5 s,
+until a keyframe (a buffer without `DELTA_UNIT`) leaves the depayloader. It logs how long each
+recovery took. The driver also sends an IDR every `keyframe_interval_s` (default 5 s) and whenever
+SimHub starts rendering.
+
+**Signaling timeouts.** `GET /info` has 5 s and `POST /offer` has 20 s. To answer an offer, the Pi
+builds a whole WebRTC session and finishes ICE gathering first, which took a Pi Zero W 3.8 s. The
+driver logs how long each answer took.
 
 ## Choices and why
 

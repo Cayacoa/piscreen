@@ -93,7 +93,9 @@ namespace PiScreen.Net
             // localDescription has the gathered host candidates; offer.sdp may predate gathering.
             string offerSdp = AddKeyFrameFeedback(pc.localDescription?.sdp?.ToString() ?? offer.sdp);
 
+            var answerTimer = System.Diagnostics.Stopwatch.StartNew();
             string answer = await client.PostOfferAsync(offerSdp, ct).ConfigureAwait(false);
+            Log.Info($"Pi answered the offer in {answerTimer.Elapsed.TotalSeconds:F1} s");
             var result = pc.setRemoteDescription(new RTCSessionDescriptionInit { type = RTCSdpType.answer, sdp = answer });
             if (result != SetDescriptionResultEnum.OK)
                 throw new InvalidOperationException("Pi answer rejected: " + result);

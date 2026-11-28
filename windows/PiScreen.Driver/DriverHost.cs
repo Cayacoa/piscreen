@@ -258,7 +258,7 @@ namespace PiScreen
             else
             {
                 if (infoFailures++ % 10 == 0)
-                    Log.Warn($"Pi {client.BaseUrl} not reachable: {Inner(t.Exception)}");
+                    Log.Warn($"Pi {client.BaseUrl} not reachable: {Why(t)}");
                 nextInfoAttempt = now + TimeSpan.FromSeconds(3);
             }
         }
@@ -297,7 +297,7 @@ namespace PiScreen
                 }
                 else
                 {
-                    Log.Warn("WebRTC connect failed: " + Inner(t.Exception));
+                    Log.Warn("WebRTC connect failed: " + Why(t));
                     DropLink("connect failed");
                     piInfo = null;
                     connectFailures++;
@@ -398,6 +398,9 @@ namespace PiScreen
                 if (result == DialogResult.OK && form.Result != null) UpdateSettings(form.Result);
             }
         }
+
+        /// <summary>Why a finished task failed. A cancelled task carries no exception.</summary>
+        private static string Why(Task t) => t.IsCanceled ? "cancelled (timed out)" : Inner(t.Exception);
 
         private static string Inner(Exception ex)
         {

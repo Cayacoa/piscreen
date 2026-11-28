@@ -2,7 +2,7 @@
 """PiScreen receiver.
 
 Shows a SimHub dashboard streamed by the PiScreen Windows driver:
-  WebRTC (H.264) -> webrtcbin -> rtph264depay -> h264parse -> v4l2h264dec (HW) -> kmssink/fbdevsink
+  WebRTC (H.264) -> webrtcbin -> rtph264depay -> h264parse -> v4l2h264dec (HW) -> queue -> kmssink/fbdevsink
 and sends the touchscreen back over the "control" data channel.
 
 Signaling is WHIP-style HTTP:
@@ -14,12 +14,15 @@ Python only handles signaling and touch; all media work happens in GStreamer's C
 which keeps a single-core Pi Zero W usable.
 """
 import argparse
+import ctypes
+import fcntl
 import glob
 import json
 import logging
 import os
 import signal
 import socket
+import struct
 import threading
 import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -33,6 +36,9 @@ gi.require_version("GstVideo", "1.0")
 from gi.repository import GLib, Gst, GstSdp, GstVideo, GstWebRTC  # noqa: E402
 
 VERSION = "0.1.0"
+# While the picture waits for a keyframe, ask the driver again this often. A requested keyframe
+# normally arrives well within this time.
+KEYFRAME_RETRY_S = 0.5
 log = logging.getLogger("piscreen")
 
 
@@ -64,6 +70,39 @@ def detect_display_size():
             continue
     log.warning("No display found, assuming 800x480")
     return 800, 480
+
+
+# struct drm_mode_get_connector (drm_mode.h): 4 x u64 pointers, then 12 x u32. No padding, so the
+# layout is the same on 32- and 64-bit ARM.
+_DRM_GET_CONNECTOR = struct.Struct("=4Q12I")
+_DRM_IOCTL_MODE_GETCONNECTOR = 0xC0000000 | (_DRM_GET_CONNECTOR.size << 16) | (ord("d") << 8) | 0xA7
+_DRM_MODEINFO_SIZE = 68  # struct drm_mode_modeinfo
+
+
+def drm_connector_mm(fd, connector_id):
+    """Physical size in mm that the kernel reports for a DRM connector (what kmssink reads)."""
+    # Room for one mode and a non-zero count: with count_modes == 0 the kernel re-probes the
+    # connector when the caller is DRM master, which kmssink's fd is.
+    modes = ctypes.create_string_buffer(_DRM_MODEINFO_SIZE)
+    req = bytearray(_DRM_GET_CONNECTOR.pack(0, ctypes.addressof(modes), 0, 0, 1, 0, 0, 0,
+                                            connector_id, 0, 0, 0, 0, 0, 0, 0))
+    fcntl.ioctl(fd, _DRM_IOCTL_MODE_GETCONNECTOR, req)
+    fields = _DRM_GET_CONNECTOR.unpack(req)
+    return fields[12], fields[13]  # mm_width, mm_height
+
+
+# kmssink's table of display pixel aspect ratios (gst_video_calculate_device_ratio, gstkmsutils.c).
+_KMS_DEVICE_PARS = ((1, 1), (16, 15), (11, 10), (54, 59), (64, 45), (5, 3), (4, 3))
+
+
+def kms_device_par(width, height, mm_width, mm_height):
+    """The pixel aspect ratio kmssink assumes for a display: physical aspect over pixel aspect,
+    snapped to the nearest table entry (either way up). 1/1 when the size is unknown."""
+    if not (width and height and mm_width and mm_height):
+        return 1, 1
+    ratio = (mm_width * height) / (mm_height * width)
+    candidates = [p for n, d in _KMS_DEVICE_PARS for p in ((n, d), (d, n))]
+    return min(candidates, key=lambda p: abs(ratio - p[0] / p[1]))
 
 
 class Backlight:
@@ -215,9 +254,19 @@ class Session:
         self.on_message = on_message
         self.on_closed = on_closed
         self.channel = None
+        self.depay = None
         self.frames = 0
         self.started = time.monotonic()
         self.closed = False
+        # Waiting-for-keyframe state. Probes set and clear it from streaming threads; the retry
+        # timer reads it on the main loop.
+        self._kf_lock = threading.Lock()
+        self._kf_waiting = False
+        self._kf_since = 0.0
+        self._kf_requests = 0
+        self._kf_last_sent = 0.0
+        self._kf_next_log = 0.0
+        self._kf_timer = None
 
         self.pipe = Gst.Pipeline.new("piscreen")
         self.webrtc = make("webrtcbin", bundle_policy=GstWebRTC.WebRTCBundlePolicy.MAX_BUNDLE,
@@ -274,11 +323,15 @@ class Session:
             log.info("Ignoring pad %s", caps.to_string() if caps else "?")
             return
         log.info("Incoming %s", s.get_string("encoding-name"))
-        elements = [make("queue", max_size_buffers=3, leaky=2),
-                    make("rtph264depay", request_keyframe=True, wait_for_keyframe=True),
-                    make("h264parse"),
-                    self._decoder()]
-        elements += self._sink_chain()
+        # Nothing may drop packets in front of the depayloader: one lost RTP packet breaks the
+        # whole frame, and a keyframe arrives as a burst of dozens of packets. While the decoder
+        # is busy, webrtcbin's jitter buffer holds the packets.
+        depay = make("rtph264depay", request_keyframe=True, wait_for_keyframe=True)
+        decoder = self._decoder()
+        # Keep the display from holding up the decoder. At most one decoded frame waits here, and
+        # a newer frame replaces it. Dropping whole decoded frames is safe; dropping packets isn't.
+        latest = make("queue", max_size_buffers=1, max_size_bytes=0, max_size_time=0, leaky=2)
+        elements = [depay, make("h264parse"), decoder, latest] + self._sink_chain()
         for el in elements:
             self.pipe.add(el)
         for a, b in zip(elements, elements[1:]):
@@ -288,32 +341,79 @@ class Session:
             el.sync_state_with_parent()
         if isinstance(elements[-1], Gst.Bin):  # autovideosink: say which real sink it picked
             GLib.timeout_add(1000, self._log_bin_children, elements[-1])
-        self.depay = elements[1]
+        self.depay = depay
         # rtph264depay asks upstream for a keyframe when it sees loss; webrtcbin doesn't reliably
-        # turn that into an RTCP PLI, so relay every such request over the data channel too.
-        self.depay.get_static_pad("sink").add_probe(Gst.PadProbeType.EVENT_UPSTREAM, self._on_upstream_event)
-        self._last_kf_request = 0.0
-        decoder = elements[3]
+        # turn that into an RTCP PLI, so these requests go over the data channel too.
+        depay.get_static_pad("sink").add_probe(Gst.PadProbeType.EVENT_UPSTREAM, self._on_upstream_event)
+        depay.get_static_pad("src").add_probe(Gst.PadProbeType.BUFFER, self._on_depayloaded)
         decoder.get_static_pad("src").add_probe(Gst.PadProbeType.BUFFER, self._count_frame)
-        pad.link(elements[0].get_static_pad("sink"))
-        # The IDR that triggered pad-added usually arrives before this chain is linked and is
-        # dropped; ask for another over the data channel until something decodes (RTCP PLI is
-        # the normal path, this covers drivers/SDPs where it isn't negotiated).
-        self._kicks = 0
-        GLib.timeout_add(300, self._kick_keyframe)
+        pad.link(depay.get_static_pad("sink"))
+        # The IDR that triggered pad-added usually arrives before this chain is linked and gets
+        # dropped. The depayloader also starts out waiting for a keyframe, so ask until one arrives.
+        self._wait_for_keyframe("start of stream")
         if self.sink_kind == "desktop":
             # Desktop testing: clicks/drags in the video window act as a single touch.
             self._mouse_down = False
             self._last_move = 0.0
             elements[-2].get_static_pad("src").add_probe(Gst.PadProbeType.EVENT_UPSTREAM, self._on_navigation)
 
-    def _kick_keyframe(self):
-        if self.closed or self.frames > 0:
-            return False
-        self._kicks += 1
-        log.info("No picture yet, requesting a keyframe (%d)", self._kicks)
+    # -- keyframe recovery --
+    def _wait_for_keyframe(self, why):
+        """Ask the driver for a keyframe now, then every KEYFRAME_RETRY_S until one gets through
+        the depayloader. rtph264depay asks only once per loss and drops every frame until a
+        keyframe arrives. If that keyframe also loses a packet, the picture would otherwise stay
+        frozen until the driver's next periodic keyframe."""
+        now = time.monotonic()
+        with self._kf_lock:
+            if not self._kf_waiting:
+                self._kf_waiting, self._kf_since, self._kf_requests = True, now, 0
+                self._kf_next_log = 2.0
+                log.info("Waiting for a keyframe (%s), asking the driver", why)
+            if self._kf_timer is None:
+                self._kf_timer = GLib.timeout_add(int(KEYFRAME_RETRY_S * 1000), self._retry_keyframe)
+            send = now - self._kf_last_sent >= 0.1  # the depayloader often asks twice in a row
+            if send:
+                self._kf_last_sent = now
+                self._kf_requests += 1
+        if send:
+            self.send(json.dumps({"type": "keyframe"}))
+
+    def _retry_keyframe(self):
+        """Main-loop timer: repeat the request while the picture still waits for a keyframe."""
+        now = time.monotonic()
+        with self._kf_lock:
+            if self.closed or not self._kf_waiting:
+                self._kf_timer = None
+                return False
+            if now - self._kf_last_sent < KEYFRAME_RETRY_S * 0.8:  # a fresh loss just asked
+                return True
+            self._kf_last_sent = now
+            self._kf_requests += 1
+            waited, requests = now - self._kf_since, self._kf_requests
+            report = waited >= self._kf_next_log
+            if report:
+                self._kf_next_log *= 2  # 2, 4, 8 ... s: bounded log volume while SimHub is idle
+        if report:
+            log.warning("Still no keyframe after %.1f s (%d requests sent)", waited, requests)
         self.send(json.dumps({"type": "keyframe"}))
-        return self._kicks < 20
+        return True
+
+    def _on_depayloaded(self, pad, info):
+        """A keyframe got through the depayloader in one piece: the picture can update again."""
+        if self._kf_waiting:
+            buf = info.get_buffer()
+            if buf is not None and not buf.has_flags(Gst.BufferFlags.DELTA_UNIT):
+                with self._kf_lock:
+                    was_waiting, self._kf_waiting = self._kf_waiting, False
+                    waited, requests = time.monotonic() - self._kf_since, self._kf_requests
+                if was_waiting:
+                    log.info("Keyframe arrived after %d ms (%d requests)", waited * 1000, requests)
+        return Gst.PadProbeReturn.OK
+
+    def keyframe_wait_s(self):
+        """Seconds the picture has been waiting for a keyframe, or None."""
+        with self._kf_lock:
+            return time.monotonic() - self._kf_since if self._kf_waiting else None
 
     @staticmethod
     def _log_bin_children(bin_):
@@ -361,11 +461,8 @@ class Session:
     def _on_upstream_event(self, pad, info):
         ev = info.get_event()
         if ev is not None and GstVideo.video_event_is_force_key_unit(ev):
-            now = time.monotonic()
-            if now - self._last_kf_request > 0.25:  # one request per 250 ms is plenty
-                self._last_kf_request = now
-                log.info("Decoder needs a keyframe (packet loss?), asking the driver")
-                self.send(json.dumps({"type": "keyframe"}))
+            # The depayloader saw missing packets or an incomplete frame (or /pli asked).
+            self._wait_for_keyframe("video packets lost")
         return Gst.PadProbeReturn.OK
 
     def request_keyframe_rtcp(self):
@@ -423,12 +520,19 @@ class Session:
         self.sink_kind = sink
         log.info("Sink %s", sink)
         if sink == "kms":
-            kms = make("kmssink", sync=False)
+            # skip-vsync: vc4 is an atomic driver whose plane update already waits for vblank;
+            # kmssink's own extra wait would make every frame wait twice.
+            kms = make("kmssink", sync=False, skip_vsync=True)
             if self.opts.kms_driver:
                 kms.set_property("driver-name", self.opts.kms_driver)
             if self.opts.kms_connector >= 0:
                 kms.set_property("connector-id", self.opts.kms_connector)
-            return [make("videoconvert"), kms]
+            chain = [make("videoconvert")]
+            par = self._kms_pixel_aspect(kms)
+            if par != (1, 1):
+                chain.append(make("capssetter", caps=Gst.Caps.from_string(
+                    "video/x-raw,pixel-aspect-ratio=%d/%d" % par)))
+            return chain + [kms]
         if sink == "fbdev":
             return [make("videoconvert"), make("videoscale"),
                     make("fbdevsink", device=self.opts.fbdev, sync=False)]
@@ -440,6 +544,28 @@ class Session:
             return [make("videoconvert"), make("pngenc"),
                     make("multifilesink", location=sink[4:], max_files=5)]
         raise ValueError("unknown sink " + sink)
+
+    @staticmethod
+    def _kms_pixel_aspect(kms):
+        """kmssink keeps the picture's shape based on the panel's physical size (mm). If that size
+        doesn't match the panel's pixel ratio, it letterboxes the video. SimHub renders at the
+        panel's exact pixel size, so return the pixel aspect ratio kmssink assumes for the panel.
+        Tagging the video with it makes kmssink map the picture 1:1 onto the panel."""
+        try:
+            if kms.set_state(Gst.State.READY) == Gst.StateChangeReturn.FAILURE:  # opens the device
+                log.warning("kmssink can't open the display (wrong kms_driver / kms_connector, or "
+                            "another program owns it?)")
+                return 1, 1
+            conn, fd = kms.get_property("connector-id"), kms.get_property("fd")
+            w, h = kms.get_property("display-width"), kms.get_property("display-height")
+            mm_w, mm_h = drm_connector_mm(fd, conn)
+        except (OSError, TypeError, ValueError) as e:
+            log.info("Can't read the panel's physical size (%s); assuming square pixels", e)
+            return 1, 1
+        par = kms_device_par(w, h, mm_w, mm_h)
+        log.info("KMS connector %d: %dx%d, %dx%d mm, pixel aspect %d/%d%s", conn, w, h, mm_w, mm_h,
+                 par[0], par[1], "" if par == (1, 1) else ": compensating so the picture fills the panel")
+        return par
 
     # -- data channel --
     def _on_data_channel(self, webrtc, channel):
@@ -510,6 +636,19 @@ class Receiver:
                 "uptime_s": round(time.monotonic() - s.started, 1) if s else 0,
                 "simhub": self.simhub, "brightness": self.brightness}
 
+    def no_picture_reason(self):
+        """Why /snapshot got no decoded frame within its timeout."""
+        s = self.session
+        if s is None or s.closed:
+            return "no video session: the driver isn't connected\n"
+        if not self.simhub:
+            return "SimHub isn't rendering to this screen, so no new frames arrive\n"
+        waited = s.keyframe_wait_s()
+        if waited is not None:
+            return "picture frozen: waiting %.1f s for a keyframe after lost video packets\n" % waited
+        return ("no frame decoded in 3 s while SimHub is rendering: the picture is frozen, "
+                "or the dashboard isn't changing\n")
+
     def new_session(self, offer_sdp):
         with self.lock:
             if self.session:
@@ -575,7 +714,7 @@ def make_handler(rx):
                 if png:
                     self._reply(200, png, "image/png")
                 else:
-                    self._reply(409, "no frame within 3 s (no session, or SimHub idle)\n", "text/plain")
+                    self._reply(409, rx.no_picture_reason(), "text/plain")
             elif self.path == "/stats":
                 self._reply(200, json.dumps(rx.stats()), "application/json")
             else:
