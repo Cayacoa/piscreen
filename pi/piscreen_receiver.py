@@ -35,7 +35,7 @@ gi.require_version("GstWebRTC", "1.0")
 gi.require_version("GstVideo", "1.0")
 from gi.repository import GLib, Gst, GstSdp, GstVideo, GstWebRTC  # noqa: E402
 
-VERSION = "0.1.0"
+VERSION = "0.1.1"
 # While the picture waits for a keyframe, ask the driver again this often. A requested keyframe
 # normally arrives well within this time.
 KEYFRAME_RETRY_S = 0.5

@@ -137,8 +137,9 @@ driver logs how long each answer took.
 
 ## Known limitations / next steps
 
-- No real Pi hardware tested yet. Watch for: `v4l2h264dec` + `kmssink` negotiation on the
-  specific panel, the CPU load of DTLS/SRTP on the ARMv6 Zero W, and Wi-Fi loss behaviour.
+- Real hardware testing so far: a Pi Zero W with an 800x480 DPI panel. That test found the video
+  freezes and kmssink letterboxing fixed in 0.1.1. Still watch for: `v4l2h264dec` + `kmssink` on
+  other panels, the CPU load of DTLS/SRTP on the ARMv6 Zero W, and Wi-Fi loss behaviour.
 - One screen per driver: a second Device Builder definition using the driver is ignored, with a
   warning.
 - No authentication on the Pi's HTTP endpoint (LAN only).
