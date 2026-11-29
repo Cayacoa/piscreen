@@ -52,7 +52,7 @@ SimHub PC.
 4. **Check it:**
    ```bash
    curl http://piscreen.local:8090/info
-   # {"name": "piscreen", "width": 800, "height": 480, "touch": true, "version": "0.1.1"}
+   # {"name": "piscreen", "width": 800, "height": 480, "touch": true, "version": "0.1.2"}
    ```
    If the size or touch is wrong, run the probe on the Pi and look at what it reports:
    ```bash
