@@ -817,11 +817,14 @@ def main():
     log.info("Listening on http://%s:%d", opts.bind, opts.port)
 
     loop = GLib.MainLoop()
-    try:  # PyGObject >= 3.52 moved this to GLibUnix; Bookworm's PyGObject only has the old name
+    # New GLib/PyGObject: GLibUnix.signal_add (GLib.unix_signal_add is deprecated there). Older
+    # setups have no GLibUnix (Bookworm), or a GLibUnix without signal_add (seen on a Pi in the
+    # field, where it raised AttributeError). Both still have GLib.unix_signal_add.
+    try:
         gi.require_version("GLibUnix", "2.0")
         from gi.repository import GLibUnix
         add_signal = GLibUnix.signal_add
-    except (ImportError, ValueError):
+    except (ImportError, ValueError, AttributeError):
         add_signal = GLib.unix_signal_add
     for sig in (signal.SIGINT, signal.SIGTERM):
         add_signal(GLib.PRIORITY_DEFAULT, sig, lambda *a: (loop.quit(), False)[1])
