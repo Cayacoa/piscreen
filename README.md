@@ -69,8 +69,14 @@ and add `consoleblank=0 vt.global_cursor_default=0` to `/boot/firmware/cmdline.t
 
 **You need** SimHub 9.13 or newer, which added Device Builder MMF screens with external drivers.
 
-1. **Install the driver.** Download `PiScreen-driver.zip` from the
-   [latest release](https://github.com/giantorth/piscreen/releases/latest), unzip it, and in the unzipped folder run:
+1. **Install the driver.**
+   1. Download `PiScreen-driver.zip` from the
+      [latest release](https://github.com/giantorth/piscreen/releases/latest) and unzip it to the
+      **C: drive**, for example `C:\PiScreen-driver`.
+   2. Open that folder in File Explorer (the one containing `install.ps1`). Hold **Shift**,
+      right-click an empty area of the folder and choose **Open PowerShell window here**. On
+      Windows 11 this may be called **Open in Terminal**.
+   3. Paste this command into the window and press **Enter**:
    ```powershell
    powershell -ExecutionPolicy Bypass -File .\install.ps1 -SimHubPath 'C:\Program Files (x86)\SimHub'
    ```
