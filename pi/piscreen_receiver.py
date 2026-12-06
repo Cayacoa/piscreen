@@ -318,6 +318,11 @@ class Session:
     def _on_new_jitterbuffer(self, rtpbin, jitterbuffer, session, ssrc):
         # Runs after webrtcbin's own handler, so this setting wins.
         jitterbuffer.set_property("do-retransmission", True)
+        # By default the jitter buffer also asks for the *next* packet when it's later than the frame
+        # rate suggests. SimHub only renders when the dashboard changes, so the next packet is often
+        # not late, just not sent yet: those requests are wasted traffic on a weak link.
+        if jitterbuffer.find_property("rtx-next-seqnum") is not None:
+            jitterbuffer.set_property("rtx-next-seqnum", False)
         self.jitterbuffer = jitterbuffer
         jitterbuffer.get_static_pad("sink").add_probe(Gst.PadProbeType.EVENT_UPSTREAM, self._on_retransmission_request)
         log.info("Jitter buffer for SSRC %08x: %d ms, asking for lost packets again", ssrc,

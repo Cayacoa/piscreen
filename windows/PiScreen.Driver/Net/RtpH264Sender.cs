@@ -53,7 +53,7 @@ namespace PiScreen.Net
         public bool DuplicateKeyFrames { get; set; } = true;
 
         // Counters since the last TakeStats().
-        private long statNacked, statResent, statTooOld, statDuplicated, statPackets;
+        private long statNacked, statResent, statTooOld, statNotSent, statDuplicated, statPackets;
 
         public RtpH264Sender(Action<byte[], uint, int, ushort> send)
         {
@@ -125,7 +125,14 @@ namespace PiScreen.Net
             {
                 statNacked++;
                 var p = history[seq & (HistorySize - 1)];
-                if (p == null || p.Seq != seq || now - p.LastSentTicks > MaxResendAgeTicks)
+                if (p == null || p.Seq != seq)
+                {
+                    // At or ahead of the next number to send: asked for before it existed.
+                    if ((short)(seq - nextSeq) >= 0) statNotSent++;
+                    else statTooOld++;
+                    return;
+                }
+                if (now - p.LastSentTicks > MaxResendAgeTicks)
                 {
                     statTooOld++;
                     return;
@@ -147,9 +154,10 @@ namespace PiScreen.Net
             {
                 if (statNacked == 0 && statDuplicated == 0) { statPackets = 0; return null; }
                 string s = $"RTP {statPackets} packets sent, {statNacked} reported lost, {statResent} resent" +
-                           (statTooOld > 0 ? $" ({statTooOld} too old to resend)" : "") +
+                           (statTooOld > 0 ? $", {statTooOld} too old to resend" : "") +
+                           (statNotSent > 0 ? $", {statNotSent} not sent yet" : "") +
                            (statDuplicated > 0 ? $", {statDuplicated} keyframe packets sent twice" : "");
-                statNacked = statResent = statTooOld = statDuplicated = statPackets = 0;
+                statNacked = statResent = statTooOld = statNotSent = statDuplicated = statPackets = 0;
                 return s;
             }
         }
