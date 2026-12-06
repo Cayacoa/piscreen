@@ -266,6 +266,7 @@ class Session:
         self._nack_pending = []
         self._nack_timer = None
         self.nacks_sent = 0
+        self._reported = set()       # distinct packets reported lost since the last loss log line
         self._loss_last = None
         self._loss_timer = None
         self.frames = 0
@@ -351,6 +352,8 @@ class Session:
         # as an unknown message.
         if seqs and not self.closed and self.feedback is not None:
             self.nacks_sent += len(seqs)
+            with self._nack_lock:
+                self._reported.update(seqs)
             self.send_feedback(json.dumps({"type": "nack", "seqs": sorted(set(seqs))}))
         return False
 
@@ -380,11 +383,16 @@ class Session:
             return True
         last, self._loss_last = self._loss_last or {}, now
         d = {k: now.get(k, 0) - last.get(k, 0) for k in now if k != "rtx_rtt_ms"}
-        if d.get("num_pushed", 0) or d.get("num_lost", 0):
-            log.info("Video %ds: %d packets, %d lost for good, %d late, %d asked for again, %d of those recovered%s",
-                     LOSS_LOG_S, d.get("num_pushed", 0), d.get("num_lost", 0), d.get("num_late", 0),
-                     d.get("rtx_count", 0), d.get("rtx_success_count", 0),
-                     (", resend round trip %.0f ms" % now["rtx_rtt_ms"]) if now.get("rtx_rtt_ms") else "")
+        with self._nack_lock:
+            reported, self._reported = len(self._reported), set()
+        lost = d.get("num_lost", 0)
+        if d.get("num_pushed", 0) or lost:
+            # Resent packets reuse their original numbers, so the jitter buffer counts one that arrives
+            # in time as an ordinary packet. What was reported and not lost for good was recovered.
+            log.info("Video %ds: %d packets, %d reported lost to the driver, ~%d recovered by resending, "
+                     "%d lost for good, %d arrived too late (raise latency if this is high)",
+                     LOSS_LOG_S, d.get("num_pushed", 0), reported, max(0, reported - lost), lost,
+                     d.get("num_late", 0))
         return True
 
     # -- negotiation (called from an HTTP worker thread; webrtcbin promises are thread-safe) --
@@ -898,7 +906,7 @@ def parse_args():
     p.add_argument("--kms-driver", default="", help="kmssink driver-name, e.g. vc4 (default: kmssink picks)")
     p.add_argument("--kms-connector", type=int, default=-1, help="kmssink connector-id")
     p.add_argument("--fbdev", default="/dev/fb0")
-    p.add_argument("--latency", type=int, default=80,
+    p.add_argument("--latency", type=int, default=200,
                    help="jitter buffer, ms: how long a late or resent packet can still be used")
     p.add_argument("--retransmit", default="on", choices=("on", "off"),
                    help="ask the driver to resend lost video packets (needs driver 0.1.3+)")

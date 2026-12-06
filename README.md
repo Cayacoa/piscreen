@@ -70,13 +70,14 @@ and add `consoleblank=0 vt.global_cursor_default=0` to `/boot/firmware/cmdline.t
 The driver resends lost video packets and keeps the stream up through dropouts of up to
 `link_timeout_s` (30 s). Tuning, if the picture still freezes or reconnects:
 
-- Pi, `/etc/piscreen.conf`: `latency` (default 80 ms) is how long a late or resent packet can still
-  be used. Raise it (120-200) for worse links, at the cost of that much delay.
+- Pi, `/etc/piscreen.conf`: `latency` (default 200 ms) is how long a late or resent packet can still
+  be used. A resend needs a full round trip over the Wi-Fi, which was well over 80 ms in testing;
+  on a strong link you can lower it (80-120) for less delay.
 - Driver, `%LOCALAPPDATA%\PiScreen\settings.ini`: `link_timeout_s`, `retransmit`,
   `duplicate_keyframes`, `pace`; keep `keyframe_interval_s` at 3-5 (a keyframe every second makes the
   big bursts that weak links drop most).
-- What's happening: the Pi logs `Video 30s: N packets, N lost for good, N asked for again, N of those
-  recovered`; the driver logs `RTP … reported lost, … resent` and `WebRTC connection interrupted /
+- What's happening: the Pi logs `Video 30s: N packets, N reported lost to the driver, ~N recovered by
+  resending, N lost for good, N arrived too late` (many "too late": raise `latency`); the driver logs `RTP … reported lost, … resent` and `WebRTC connection interrupted /
   restored after … s`.
 
 ## 2. Windows PC setup (SimHub)

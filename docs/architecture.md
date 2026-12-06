@@ -25,14 +25,15 @@ second. The driver encodes each new frame, capped at `max_fps`, and advances the
 real time between frames. The Pi's sinks run with `sync=false`, so each frame shows as soon as it's
 decoded.
 
-**Lost packets are resent.** The Pi's jitter buffer (`latency`, default 80 ms) runs with
+**Lost packets are resent.** The Pi's jitter buffer (`latency`, default 200 ms: a resend needs a
+full Wi-Fi round trip, and on a weak link 80 ms wasn't enough) runs with
 `do-retransmission`. Each retransmission request it raises is caught by a probe on its sink pad and
 sent to the driver as `{"type":"nack","seqs":[…]}` on the unordered `feedback` channel, batched over
 5 ms. The driver resends those packets with their original sequence numbers from its history (at
 most 4 times each, at least 10 ms apart, nothing older than 1 s). RTCP generic NACKs are honoured
 too, but SIPSorcery parses only the first entry of one, so the data channel carries the full list.
 Keyframes, the frames everything else depends on, are sent twice; the jitter buffer drops the
-copies it doesn't need. The Pi logs `Video 30s: … lost for good … recovered` every 30 s and `/stats`
+copies it doesn't need. The Pi logs `Video 30s: … reported lost … ~recovered … lost for good … too late` every 30 s and `/stats`
 returns the jitter buffer's counters under `loss`.
 
 Nothing drops packets in front of the depayloader. A single missing RTP packet breaks the whole
