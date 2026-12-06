@@ -84,27 +84,58 @@ The driver resends lost video packets and keeps the stream up through dropouts o
 
 **You need** SimHub 9.13 or newer, which added Device Builder MMF screens with external drivers.
 
-1. **Install the driver.** Download `PiScreen-driver.zip` from the
-   [latest release](https://github.com/giantorth/piscreen/releases/latest), unzip it, and in the unzipped folder run:
+1. **Install the driver.**
+   1. Download `PiScreen-driver.zip` from the
+      [latest release](https://github.com/giantorth/piscreen/releases/latest) and unzip it to the
+      **C: drive**, for example `C:\PiScreen-driver`.
+   2. Open that folder in File Explorer (the one containing `install.ps1`). Hold **Shift**,
+      right-click an empty area of the folder and choose **Open PowerShell window here**. On
+      Windows 11 this may be called **Open in Terminal**.
+   3. Paste this command into the window and press **Enter**:
    ```powershell
-   powershell -ExecutionPolicy Bypass -File .\install.ps1
+   powershell -ExecutionPolicy Bypass -File .\install.ps1 -SimHubPath 'C:\Program Files (x86)\SimHub'
    ```
-   It finds SimHub, asks for admin rights and copies the driver to
-   `C:\Program Files (x86)\SimHub\SharedDrivers\PiScreen\`. If SimHub is somewhere else, add
-   `-SimHubPath 'D:\SimHub'`. To install by hand, copy the `PiScreen` folder there and *unblock* the
-   files (right-click → Properties → Unblock).
+   Pass `-SimHubPath` explicitly: auto-detection can pick the wrong folder (for example a USBD480 or
+   VoCore screen driver's install folder) and stop with *"SimHub not found"*. If SimHub is installed
+   elsewhere, use that folder instead (the one containing `SimHubWPF.exe`).
+   Type the `.\` before `install.ps1`: PowerShell doesn't run scripts from the current folder
+   without it.
+
+   The script asks for admin rights and copies the driver to
+   `C:\Program Files (x86)\SimHub\SharedDrivers\PiScreen\`. To install by hand, copy the
+   `PiScreen` folder there and *unblock* the files (right-click → Properties → Unblock).
 
    On first run the driver downloads Cisco's OpenH264 encoder (about 450 KB) from
    `ciscobinary.openh264.org`, checks its SHA-256 and stores it in `%LOCALAPPDATA%\PiScreen`.
    On a PC without internet access, download `openh264-2.6.0-win64.dll.bz2` from there yourself,
    decompress it and put the DLL in that folder.
 
-2. **Create the device in SimHub:** Devices → Add new device → Device Builder → new device, e.g.
-   "PiScreen".
-   - Add a **Screen** feature with type **MMF Rendering (External process consumer)**.
-   - Set **Display driver** to **Shared (SimHub\SharedDrivers)** and driver **PiScreen** (click
-     refresh if the list is empty).
-   - Save and add the device. A screen named **PiScreen 800x480** (or your panel's size) appears.
+2. **Create the device in SimHub.** Restart SimHub after installing the driver, then:
+
+   **a. Create the device definition** (once per PC; the definition is stored locally in
+   `SimHub\DevicesDefinitions\User\`):
+   1. Go to **Devices**, open the **Utilities** menu (top right) and choose
+      **Device definition authoring tools**. (Older docs call this the *Device Builder*; there is
+      no "Device Builder" entry in the *Add new device* list.)
+   2. Click **New**, name the project `PiScreen` and click **OK**.
+   3. On **Device description**, set **Brand name** to `DIY` (required). The device name is
+      already `PiScreen`.
+   4. On **Features**, turn on **Screen (USBD480, VOCORE, HDMI ...)**.
+   5. Under **Screen**, set the screen model to **MMF Rendering (External process consumer)**.
+   6. Set **Display driver** to **Shared (SimHub\SharedDrivers)** and **Driver** to **PiScreen**
+      (click **Refresh** if the list is empty; if PiScreen still isn't listed, the driver isn't
+      installed in this SimHub's `SharedDrivers` folder).
+   7. Leave **Detection** at **None** and click **Save definition**, then close the window.
+
+   **b. Add the device:**
+   1. In **Devices**, click the **+** tile → **Add new device**.
+   2. Type `PiScreen` in the filter box, select **DIY PiScreen** and click **OK**.
+   3. The device page should show *Connected*, with *Display driver: PiScreen - Running* and
+      *Connected model: PiScreen 800x480* (or your panel's size) under **Connection status**.
+
+   **Moving to another PC:** in the authoring tools, click **Export** on the PiScreen project to
+   save a `.shdd` file, then use **Import** in the same window on the other PC (or repeat step a).
+   Driver settings are per PC too, so re-enter them in step 3.
 
 3. **Point it at the Pi.** The default is `piscreen.local:8090`. To change it, click the screen's
    **configure** button in SimHub. That opens the PiScreen settings: Pi host or IP, port, bitrate,

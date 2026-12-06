@@ -1,6 +1,9 @@
 # Installs the PiScreen display driver into SimHub as shared driver "PiScreen":
 #   <SimHub>\SharedDrivers\PiScreen\DisplayDriver.exe
-# Usage (from the unzipped folder):  powershell -ExecutionPolicy Bypass -File .\install.ps1 [-SimHubPath 'D:\SimHub']
+# Usage (from the unzipped folder):
+#   powershell -ExecutionPolicy Bypass -File .\install.ps1 -SimHubPath 'C:\Program Files (x86)\SimHub'
+# Pass -SimHubPath explicitly; without it the script guesses from the uninstall registry, which can
+# point at another program's folder (e.g. a USBD480 screen driver).
 param([string]$SimHubPath)
 $ErrorActionPreference = 'Stop'
 
@@ -30,4 +33,4 @@ Copy-Item -Recurse -Force (Join-Path $PSScriptRoot 'PiScreen\*') $dest
 # Zip downloads carry "Mark of the Web"; .NET Framework refuses to load marked DLLs.
 Get-ChildItem $dest -Recurse | Unblock-File
 Write-Host "PiScreen driver installed to $dest" -ForegroundColor Green
-Write-Host "Next: SimHub > Devices > Device Builder, add an 'MMF Rendering' screen using shared driver 'PiScreen' (see README)."
+Write-Host "Next: SimHub > Devices > Utilities > Device definition authoring tools: create a 'MMF Rendering' screen using shared driver 'PiScreen', then add the device (see README)."
