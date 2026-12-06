@@ -52,7 +52,7 @@ SimHub PC.
 4. **Check it:**
    ```bash
    curl http://piscreen.local:8090/info
-   # {"name": "piscreen", "width": 800, "height": 480, "touch": true, "version": "0.1.2"}
+   # {"name": "piscreen", "width": 800, "height": 480, "touch": true, "version": "0.1.3"}
    ```
    If the size or touch is wrong, run the probe on the Pi and look at what it reports:
    ```bash
@@ -64,6 +64,20 @@ SimHub PC.
 
 **Optional:** to hide the console behind the dashboard, run `sudo systemctl disable --now getty@tty1`
 and add `consoleblank=0 vt.global_cursor_default=0` to `/boot/firmware/cmdline.txt`.
+
+### Weak Wi-Fi
+
+The driver resends lost video packets and keeps the stream up through dropouts of up to
+`link_timeout_s` (30 s). Tuning, if the picture still freezes or reconnects:
+
+- Pi, `/etc/piscreen.conf`: `latency` (default 80 ms) is how long a late or resent packet can still
+  be used. Raise it (120-200) for worse links, at the cost of that much delay.
+- Driver, `%LOCALAPPDATA%\PiScreen\settings.ini`: `link_timeout_s`, `retransmit`,
+  `duplicate_keyframes`, `pace`; keep `keyframe_interval_s` at 3-5 (a keyframe every second makes the
+  big bursts that weak links drop most).
+- What's happening: the Pi logs `Video 30s: N packets, N lost for good, N asked for again, N of those
+  recovered`; the driver logs `RTP … reported lost, … resent` and `WebRTC connection interrupted /
+  restored after … s`.
 
 ## 2. Windows PC setup (SimHub)
 

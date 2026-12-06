@@ -1,0 +1,45 @@
+# Builds the Windows driver and the Pi receiver package on every push.
+# Pushing a tag v* also publishes them as a GitHub release (a pre-release when the tag has a "-").
+name: build
+
+on:
+  push:
+    branches: ['**']
+    tags: ['v*']
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '8.0.x'
+
+      - name: Check the Pi receiver compiles
+        run: python3 -m py_compile pi/piscreen_receiver.py
+
+      - name: Build release assets
+        run: scripts/package-driver.sh
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: piscreen-${{ github.sha }}
+          path: dist/*
+
+      - name: Publish release
+        if: startsWith(github.ref, 'refs/tags/v')
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          tag="${GITHUB_REF_NAME}"
+          pre=""
+          [[ "$tag" == *-* ]] && pre="--prerelease"
+          gh release create "$tag" dist/PiScreen-driver.zip dist/piscreen-pi.tar.gz \
+            --title "PiScreen $tag" --notes "Built from ${GITHUB_SHA::7}." $pre --target "$GITHUB_SHA"
