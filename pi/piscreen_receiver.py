@@ -342,7 +342,9 @@ class Session:
         with self._nack_lock:
             seqs, self._nack_pending = self._nack_pending, []
             self._nack_timer = None
-        if seqs and not self.closed:
+        # Only a 0.1.3+ driver opens "feedback" and resends packets; older ones would log each report
+        # as an unknown message.
+        if seqs and not self.closed and self.feedback is not None:
             self.nacks_sent += len(seqs)
             self.send_feedback(json.dumps({"type": "nack", "seqs": sorted(set(seqs))}))
         return False
